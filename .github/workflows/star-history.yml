@@ -1,5 +1,4 @@
 name: Star history chart
-
 on:
   schedule:
     - cron: "23 7 * * *"
@@ -9,36 +8,40 @@ on:
     paths:
       - .github/workflows/star-history.yml
   workflow_dispatch:
-
 concurrency:
   group: star-history
   cancel-in-progress: true
-
 jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
-
     steps:
       - name: Fetch the light and dark charts
+        id: fetch
         run: |
           set -euo pipefail
           mkdir chart
           url="https://api.star-history.com/svg?repos=${GITHUB_REPOSITORY}&type=Date"
           curl -fsSL --retry 3 --max-time 60 -o chart/star-history.svg "$url"
           curl -fsSL --retry 3 --max-time 60 -o chart/star-history-dark.svg "$url&theme=dark"
-          # A failed lookup still returns a chart, with an empty line and no thousands on the axis.
-          # Publish only a chart of this repo with real data; otherwise the last good one stays up.
+          # A failed lookup, or a repository without stars yet, still returns a chart
+          # with an empty line and no star history. Publish only charts of this repo
+          # that contain real data; otherwise the last good chart stays up.
           repo="${GITHUB_REPOSITORY,,}"
           for f in chart/*.svg; do
             head -c 100 "$f" | grep -q '^<svg' || { echo "::error::$f is not an SVG"; exit 1; }
             grep -qi "$repo" "$f" || { echo "::error::$f does not chart $repo"; exit 1; }
-            grep -Eq '>[0-9]+K</text>' "$f" || { echo "::error::$f has no star data"; exit 1; }
+            if ! grep -oE '<path[^>]*class="xkcd-chart-xyline"[^>]*>' "$f" | head -1 | grep -qE 'd="[^"]*L'; then
+              echo "has_data=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::$f has no star history yet; skipping the publish step."
+              exit 0
+            fi
           done
-
+          echo "has_data=true" >> "$GITHUB_OUTPUT"
       - name: Publish to the charts branch
+        if: steps.fetch.outputs.has_data == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
